@@ -1,0 +1,43 @@
+# Git Ignore Rules for WeatherGPT
+
+# Environment variables (NEVER commit)
+.env
+.env.local
+.env.production
+.env*.local
+
+# Node modules (if added later)
+node_modules/
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+# Build outputs
+dist/
+build/
+.next/
+.nuxt/
+out/
+
+# Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs
+*.log
+npm-debug.log*
+
+# Temp files
+*.tmp
+*.temp
+
+# Vercel
+.vercel/

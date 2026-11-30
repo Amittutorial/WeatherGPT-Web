@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://weather-gpt-web-kw7p.vercel.app/sitemap.xml
