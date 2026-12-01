@@ -75,11 +75,13 @@ In your Vercel Dashboard -> **Project Settings** -> **Environment Variables**, a
 | Endpoint | Method | Purpose |
 |---|---|---|
 | `/api/health` | `GET` | Reports active provider configuration (booleans only, no secrets) |
+| `/api/geocode?q=..` | `GET` | India-prioritized geocoding (OpenWeather Geo/ZIP, Open-Meteo, Nominatim) |
 | `/api/weather?lat=..&lon=..` or `?q=..` | `GET` | Merged OpenWeather + Open-Meteo live weather & 10-day forecast (5-min cache) |
 | `/api/aqi?lat=..&lon=..` | `GET` | OpenWeather Air Pollution AQI with Open-Meteo fallback (10-min cache) |
 | `/api/ai` | `POST` | Grounded Google Gemini weather assistant (`{ question, weather, location, aqi, unit }`) |
+| `/api/radar` | `GET` | Live global radar timestamps and tile paths via RainViewer (2-min cache) |
 | `/api/weather-tile?layer=..&z=..&x=..&y=..` | `GET` | Proxies OpenWeather raster map layers (`temp_new`, `precipitation_new`, `wind_new`, `clouds_new`, `pressure_new`) |
-| `/api/map-tile?theme=dark|light&z=..&x=..&y=..` | `GET` | Proxies MapTiler basemap tiles with automatic CARTO fallback |
+| `/api/map-tile?theme=dark|light&z=..&x=..&y=..` | `GET` | Proxies MapTiler basemap tiles with automatic CARTO/OSM fallback |
 
 ---
 
@@ -90,8 +92,10 @@ WeatherGPT-Web/
 ├── api/
 │   ├── ai.js            # Vercel serverless function -> Gemini AI
 │   ├── aqi.js           # Vercel serverless function -> AQI
+│   ├── geocode.js       # Vercel serverless function -> India-first geocoding & PINs
 │   ├── health.js        # Vercel serverless function -> Health check
 │   ├── map-tile.js      # Vercel serverless function -> MapTiler tile proxy
+│   ├── radar.js         # Vercel serverless function -> RainViewer Live Radar
 │   ├── weather-tile.js  # Vercel serverless function -> OpenWeather tile proxy
 │   └── weather.js       # Vercel serverless function -> Weather & geocoding
 ├── lib/

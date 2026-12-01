@@ -15,16 +15,20 @@
 const API = {
     WEATHER:   "https://api.open-meteo.com/v1/forecast",
     GEO:       "https://geocoding-api.open-meteo.com/v1/search",
+    PHOTON:    "https://photon.komoot.io/api/",
     AQI:       "https://air-quality-api.open-meteo.com/v1/air-quality",
     NOMINATIM: "https://nominatim.openstreetmap.org/search",
     REVERSE:   "https://nominatim.openstreetmap.org/reverse",
+    RADAR:     "https://api.rainviewer.com/public/weather-maps.json",
 };
 
 const BACKEND = {
     HEALTH:       "/api/health",
+    GEOCODE:      "/api/geocode",
     WEATHER:      "/api/weather",
     AQI:          "/api/aqi",
     AI:           "/api/ai",
+    RADAR:        "/api/radar",
     WEATHER_TILE: "/api/weather-tile",
     MAP_TILE:     "/api/map-tile",
 };
@@ -47,7 +51,14 @@ const State = {
     baseTileLayer:   null,
     mapCityMarkers:  [],
     mapTileLayer:    null,
-    currentMapLayer: "temperature",
+    currentMapLayer: "radar",
+    radar: {
+        host:      "https://tilecache.rainviewer.com",
+        frames:    [],
+        index:     0,
+        playing:   false,
+        timer:     null,
+    },
     indiaCitiesData: [],
     savedLocations:  [],
     searchTimer:     null,
@@ -58,6 +69,7 @@ const State = {
         openweather: false,
         gemini:      false,
         maptiler:    false,
+        rainviewer:  true,
     },
 };
 
@@ -400,7 +412,9 @@ function hideError() {
 }
 
 function retryWeather() {
-    if (State.location) {
+    if (State.location && Number.isFinite(State.location.latitude) && Number.isFinite(State.location.longitude)) {
+        loadWeatherForLocation(State.location);
+    } else if (State.location?.name) {
         searchCity(State.location.name);
     } else {
         getLocation();
@@ -436,40 +450,97 @@ async function fetchWithTimeout(url, options = {}) {
     }
 }
 
-async function geocodeLocation(query) {
+async function geocodeCandidates(query) {
     const q = String(query || "").trim();
-    if (!q) return null;
+    if (!q) return [];
 
-    // 1. Open-Meteo geocoder
+    // 1. Backend /api/geocode (OpenWeather Geo + ZIP + Open-Meteo + Nominatim with User-Agent)
+    if (State.backend.available) {
+        try {
+            const res = await fetchWithTimeout(`${BACKEND.GEOCODE}?q=${encodeURIComponent(q)}`);
+            if (res.ok) {
+                const data = await res.json();
+                if (Array.isArray(data?.results) && data.results.length) {
+                    return data.results;
+                }
+            }
+        } catch (e) {
+            console.warn("Backend geocode fallback:", e.message);
+        }
+    }
+
+    // 2. Open-Meteo geocoder
     try {
         const url = `${API.GEO}?name=${encodeURIComponent(q)}&count=10&language=en&format=json`;
         const res = await fetchWithTimeout(url);
         if (res.ok) {
             const data = await res.json();
             if (data?.results?.length) {
-                const best = chooseBestOpenMeteo(data.results, q);
-                if (best) return normalizeOpenMeteo(best);
+                const inList = data.results.filter(r => (r.country_code || "").toUpperCase() === "IN");
+                const ordered = [...inList, ...data.results.filter(r => (r.country_code || "").toUpperCase() !== "IN")];
+                return ordered.map(normalizeOpenMeteo);
             }
         }
     } catch (e) {
         console.warn("Open-Meteo geocoder:", e.message);
     }
 
-    // 2. Nominatim fallback
+    // 3. Photon (OSM CORS-friendly geocoder for Indian towns/tehsils/villages like Bakshi Ka Talab)
     try {
-        const url = `${API.NOMINATIM}?q=${encodeURIComponent(q)}&format=json&addressdetails=1&limit=10&countrycodes=in`;
+        const url = `${API.PHOTON}?q=${encodeURIComponent(q + " India")}&limit=6&lang=en`;
+        const res = await fetchWithTimeout(url);
+        if (res.ok) {
+            const data = await res.json();
+            if (Array.isArray(data?.features) && data.features.length) {
+                return data.features.map(normalizePhoton).filter(Boolean);
+            }
+        }
+    } catch (e) {
+        console.warn("Photon geocoder:", e.message);
+    }
+
+    // 4. Nominatim fallback
+    try {
+        const url = `${API.NOMINATIM}?q=${encodeURIComponent(q)}&format=json&addressdetails=1&limit=8&countrycodes=in`;
         const res = await fetchWithTimeout(url, { headers: { "Accept-Language": "en" } });
         if (res.ok) {
             const data = await res.json();
             if (Array.isArray(data) && data.length) {
-                return normalizeNominatim(data[0]);
+                return data.map(normalizeNominatim);
             }
         }
     } catch (e) {
         console.warn("Nominatim geocoder:", e.message);
     }
 
-    return null;
+    return [];
+}
+
+async function geocodeLocation(query) {
+    const list = await geocodeCandidates(query);
+    if (!list.length) return null;
+    const q = String(query || "").toLowerCase().trim();
+    return list.find(r => (r.name || "").toLowerCase() === q) || list[0];
+}
+
+function normalizePhoton(f) {
+    const coords = f?.geometry?.coordinates;
+    const p = f?.properties || {};
+    if (!Array.isArray(coords) || coords.length < 2) return null;
+    const name = p.name || p.city || p.town || p.village || p.county || "Unknown";
+    return {
+        name,
+        latitude:    safeNum(coords[1]),
+        longitude:   safeNum(coords[0]),
+        country:     p.country || "India",
+        countryCode: p.countrycode || "IN",
+        admin1:      p.state || "",
+        district:    p.county || "",
+        timezone:    "Asia/Kolkata",
+        elevation:   null,
+        type:        p.osm_value || "",
+        displayName: [name, p.county, p.state, p.country].filter(Boolean).join(", "),
+    };
 }
 
 function chooseBestOpenMeteo(results, query) {
@@ -526,6 +597,7 @@ function getLocation() {
         return;
     }
     setLoading(true);
+    hideError();
     navigator.geolocation.getCurrentPosition(
         async (pos) => {
             try {
@@ -534,20 +606,9 @@ function getLocation() {
                 const loc  = await reverseGeocode(lat, lon);
                 const name = loc?.name || "My Location";
                 const finalLoc = loc || { name, latitude: lat, longitude: lon, displayName: name, timezone: "Asia/Kolkata", admin1: "", country: "India" };
-                State.location = finalLoc;
-                updateLocationUI(finalLoc);
-                const [weather] = await Promise.all([
-                    loadWeather(lat, lon),
-                    loadAirQuality(lat, lon),
-                ]);
-                State.weather = weather;
-                updateAllWeatherUI(weather, finalLoc);
-                saveRecentLocation(finalLoc);
-                updateInputValue(finalLoc);
-                document.title = `${name} Weather | WeatherGPT`;
+                await loadWeatherForLocation(finalLoc);
             } catch (e) {
                 showError(e.message || "Failed to load weather for your location.");
-            } finally {
                 setLoading(false);
             }
         },
@@ -579,6 +640,37 @@ async function reverseGeocode(lat, lon) {
    SEARCH
    ============================================================= */
 
+async function loadWeatherForLocation(loc) {
+    if (!loc || !Number.isFinite(loc.latitude) || !Number.isFinite(loc.longitude)) {
+        throw new Error("Invalid coordinates for this location.");
+    }
+
+    setLoading(true);
+    hideError();
+
+    try {
+        State.location = loc;
+        updateLocationUI(loc);
+
+        const [weather] = await Promise.all([
+            loadWeather(loc.latitude, loc.longitude),
+            loadAirQuality(loc.latitude, loc.longitude),
+        ]);
+        State.weather = weather;
+
+        hideError();
+        updateAllWeatherUI(weather, loc);
+        saveRecentLocation(loc);
+        updateInputValue(loc);
+        document.title = `${loc.name} Weather | WeatherGPT`;
+    } catch (err) {
+        console.error("Weather load:", err);
+        showError(err.message || "Unable to load weather data.");
+    } finally {
+        setLoading(false);
+    }
+}
+
 async function searchWeather() {
     const input = $("cityInput");
     if (!input) return;
@@ -601,34 +693,12 @@ async function searchCity(query) {
     try {
         const loc = await geocodeLocation(q);
         if (!loc) throw new Error("Location not found. Try adding district, state or country.");
-
-        if (!Number.isFinite(loc.latitude) || !Number.isFinite(loc.longitude)) {
-            throw new Error("Invalid coordinates for this location.");
-        }
-
-        State.location = loc;
-        updateLocationUI(loc);
-
-        const [weather] = await Promise.all([
-            loadWeather(loc.latitude, loc.longitude),
-            loadAirQuality(loc.latitude, loc.longitude),
-        ]);
-        State.weather = weather;
-
-        updateAllWeatherUI(weather, loc);
-
-        saveRecentLocation(loc);
-        updateInputValue(loc);
-        document.title = `${loc.name} Weather | WeatherGPT`;
-
+        await loadWeatherForLocation(loc);
     } catch (err) {
         console.error("Weather search:", err);
         showError(err.message || "Unable to load weather data.");
         setLoading(false);
-        return;
     }
-
-    setLoading(false);
 }
 
 function selectCity(name) {
@@ -636,6 +706,20 @@ function selectCity(name) {
     if (input) input.value = name;
     hideLocationResults();
     closeMobileMenu();
+    const known = INDIA_CITIES.find(c => c.name.toLowerCase() === String(name).toLowerCase());
+    if (known) {
+        loadWeatherForLocation({
+            name: known.name,
+            latitude: known.lat,
+            longitude: known.lon,
+            admin1: known.state,
+            country: "India",
+            timezone: "Asia/Kolkata",
+            elevation: null,
+            displayName: `${known.name}, ${known.state}, India`,
+        });
+        return;
+    }
     searchCity(name);
 }
 
@@ -670,12 +754,9 @@ function onSearchInput() {
 
 async function fetchSuggestions(query) {
     try {
-        const url = `${API.GEO}?name=${encodeURIComponent(query)}&count=8&language=en&format=json`;
-        const res = await fetchWithTimeout(url);
-        if (!res.ok) return;
-        const data = await res.json();
-        if (data?.results?.length) {
-            showLocationResults(data.results);
+        const results = await geocodeCandidates(query);
+        if (results.length) {
+            showLocationResults(results);
         } else {
             hideLocationResults();
         }
@@ -694,18 +775,18 @@ function showLocationResults(results) {
         div.setAttribute("role", "option");
         div.tabIndex = 0;
 
-        const label = [r.name, r.admin2, r.admin1, r.country].filter(Boolean).join(", ");
+        const detail = [r.district, r.admin1, r.country].filter(Boolean).join(", ");
         div.innerHTML = `<i class="fa-solid fa-location-dot" aria-hidden="true"></i>
             <div>
                 <div class="result-name">${escapeHTML(r.name)}</div>
-                <div class="result-detail">${escapeHTML([r.admin1, r.country].filter(Boolean).join(", "))}</div>
+                <div class="result-detail">${escapeHTML(detail)}</div>
             </div>`;
 
         const onClick = () => {
             const input = $("cityInput");
             if (input) input.value = r.name;
             hideLocationResults();
-            searchCity(r.name);
+            loadWeatherForLocation(r);
         };
         div.addEventListener("click", onClick);
         div.addEventListener("keydown", e => { if (e.key === "Enter") onClick(); });
@@ -758,9 +839,13 @@ async function detectBackend() {
 function updateBackendStatusLabels() {
     const aiLabel = $("aiSourceLabel");
     if (aiLabel) {
-        aiLabel.textContent = State.backend.available && State.backend.gemini
-            ? "Powered by Google Gemini · Live weather"
-            : "Live weather data summary (Start server for Gemini AI)";
+        if (State.backend.available && State.backend.gemini) {
+            aiLabel.textContent = "Powered by Google Gemini · Live weather";
+        } else if (State.backend.available) {
+            aiLabel.textContent = "Live summary · Add GEMINI_API_KEY in server env";
+        } else {
+            aiLabel.textContent = "Live weather data summary (Start server for Gemini AI)";
+        }
     }
 }
 
@@ -1990,12 +2075,120 @@ function updateBaseMapLayer() {
     }
 }
 
+async function loadRadarFrames() {
+    try {
+        const url = State.backend.available ? BACKEND.RADAR : API.RADAR;
+        const res = await fetchWithTimeout(url);
+        if (!res.ok) throw new Error(`Radar HTTP ${res.status}`);
+        const data = await res.json();
+        const frames = Array.isArray(data?.frames)
+            ? data.frames
+            : [...(data?.radar?.past || []), ...(data?.radar?.nowcast || [])];
+        if (frames.length > 0) {
+            State.radar.host = data.host || "https://tilecache.rainviewer.com";
+            State.radar.frames = frames;
+            State.radar.index = frames.length - 1; // Latest live frame
+            if (State.currentMapLayer === "radar") {
+                renderRadarFrame(State.radar.index);
+            }
+            return;
+        }
+    } catch (err) {
+        console.warn("[WeatherGPT] Radar load failed:", err.message);
+    }
+    setText("radarTimestamp", "Radar unavailable");
+}
+
+function renderRadarFrame(index) {
+    if (!State.map || !window.L || !State.radar.frames.length) return;
+    const frame = State.radar.frames[index];
+    if (!frame) return;
+
+    if (State.mapTileLayer) {
+        State.mapTileLayer.remove();
+        State.mapTileLayer = null;
+    }
+
+    const tileUrl = `${State.radar.host}${frame.path}/256/{z}/{x}/{y}/2/1_1.png`;
+    State.mapTileLayer = L.tileLayer(tileUrl, {
+        opacity: 0.78,
+        maxNativeZoom: 7,
+        maxZoom: 18,
+        attribution: 'Radar © <a href="https://www.rainviewer.com/">RainViewer</a>',
+    }).addTo(State.map);
+
+    const timeStr = new Date(frame.time * 1000).toLocaleTimeString("en-IN", {
+        timeZone: "Asia/Kolkata",
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true,
+    });
+    setText("radarTimestamp", `Radar: ${timeStr} IST`);
+}
+
+function stopRadarPlayback() {
+    if (State.radar.timer) {
+        clearInterval(State.radar.timer);
+        State.radar.timer = null;
+    }
+    State.radar.playing = false;
+    const icon = $("radarPlayIcon");
+    if (icon) icon.className = "fa-solid fa-play";
+    const btn = $("radarPlayBtn");
+    const span = btn?.querySelector("span");
+    if (span) span.textContent = "Play Radar";
+}
+
+function toggleRadarPlayback() {
+    if (State.currentMapLayer !== "radar") {
+        switchMapLayer("radar");
+    }
+    if (!State.radar.frames.length) return;
+
+    if (State.radar.playing) {
+        stopRadarPlayback();
+        return;
+    }
+
+    State.radar.playing = true;
+    const icon = $("radarPlayIcon");
+    if (icon) icon.className = "fa-solid fa-pause";
+    const btn = $("radarPlayBtn");
+    const span = btn?.querySelector("span");
+    if (span) span.textContent = "Pause";
+
+    State.radar.timer = setInterval(() => {
+        if (!State.radar.frames.length || State.currentMapLayer !== "radar") {
+            stopRadarPlayback();
+            return;
+        }
+        State.radar.index = (State.radar.index + 1) % State.radar.frames.length;
+        renderRadarFrame(State.radar.index);
+    }, 900);
+}
+
 function applyWeatherTileOverlay(layerName) {
     if (!State.map || !window.L) return;
     if (State.mapTileLayer) {
         State.mapTileLayer.remove();
         State.mapTileLayer = null;
     }
+
+    const controls = $("radarControls");
+    if (layerName === "radar") {
+        if (controls) controls.hidden = false;
+        updateSourceTag("mapLayerStatus", "Live Radar · RainViewer");
+        if (State.radar.frames.length) {
+            renderRadarFrame(State.radar.index);
+        } else {
+            loadRadarFrames();
+        }
+        return;
+    }
+
+    stopRadarPlayback();
+    if (controls) controls.hidden = true;
+
     const owLayer = OW_TILE_LAYERS[layerName];
     if (State.backend.available && State.backend.openweather && owLayer) {
         State.mapTileLayer = L.tileLayer(`${BACKEND.WEATHER_TILE}?layer=${owLayer}&z={z}&x={x}&y={y}`, {
@@ -2003,13 +2196,16 @@ function applyWeatherTileOverlay(layerName) {
             maxZoom: 18,
             attribution: 'Weather © <a href="https://openweathermap.org/">OpenWeather</a>',
         }).addTo(State.map);
+        updateSourceTag("mapLayerStatus", `OpenWeather · ${layerName.replace(/^\w/, c => c.toUpperCase())}`);
+    } else {
+        updateSourceTag("mapLayerStatus", `Open-Meteo City Layer · ${layerName.replace(/^\w/, c => c.toUpperCase())}`);
     }
 }
 
 function updateMap(lat, lon, name) {
     if (!State.map) return;
 
-    State.map.setView([lat, lon], 10, { animate: true });
+    State.map.setView([lat, lon], 9, { animate: true });
 
     if (State.mapMarker) {
         State.mapMarker.remove();
@@ -2055,10 +2251,10 @@ function renderMapCityMarkers() {
         if (layer === "temperature") {
             label = fmtTemp(c.temperature_2m);
             icon = wmoIcon(c.weather_code, c.is_day);
-        } else if (layer === "precipitation") {
+        } else if (layer === "radar" || layer === "precipitation") {
             const p = safeNum(c.precipitation);
             label = p !== null ? `${p.toFixed(1)}mm` : "--";
-            icon = "fa-cloud-rain";
+            icon = layer === "radar" ? "fa-satellite-dish" : "fa-cloud-rain";
         } else if (layer === "wind") {
             const w = safeNum(c.wind_speed_10m);
             label = w !== null ? `${Math.round(w)}km/h` : "--";
@@ -2093,6 +2289,7 @@ function updateLegend(layer) {
     if (!grad || !labels) return;
 
     const legends = {
+        radar:         { grad: "linear-gradient(90deg,#38bdf8,#22c55e,#eab308,#f97316,#ef4444,#a855f7)", labels: "Light Rain · Moderate · Heavy · Intense · Hail/Storm" },
         temperature:   { grad: "linear-gradient(90deg,#3B82F6,#39D5FF,#42d99b,#ffc857,#ff9f43,#ff6b7a)", labels: "-20°C · 0°C · 15°C · 25°C · 35°C · 45°C" },
         precipitation: { grad: "linear-gradient(90deg,#c5e8ff,#60a5fa,#3B82F6,#1d4ed8,#1e3a8a)", labels: "0 · 1 · 5 · 10 · 20+ mm" },
         wind:          { grad: "linear-gradient(90deg,#c5e8ff,#60a5fa,#39D5FF,#ffc857,#ff6b7a)", labels: "0 · 20 · 40 · 60 · 80+ km/h" },
@@ -2100,7 +2297,7 @@ function updateLegend(layer) {
         pressure:      { grad: "linear-gradient(90deg,#ff6b7a,#ffc857,#42d99b,#39D5FF,#3B82F6)", labels: "980 · 990 · 1010 · 1020 · 1030 hPa" },
     };
 
-    const l = legends[layer] || legends.temperature;
+    const l = legends[layer] || legends.radar;
     grad.style.background = l.grad;
     labels.textContent = l.labels.replace(/ · /g, "   ");
 }
@@ -2123,7 +2320,16 @@ function loadSavedLocations() {
 function saveRecentLocation(loc) {
     if (!loc?.name) return;
     State.savedLocations = State.savedLocations.filter(l => l.name !== loc.name);
-    State.savedLocations.unshift({ name: loc.name, displayName: loc.displayName, admin1: loc.admin1 });
+    State.savedLocations.unshift({
+        name:        loc.name,
+        latitude:    loc.latitude,
+        longitude:   loc.longitude,
+        admin1:      loc.admin1 || "",
+        country:     loc.country || "",
+        timezone:    loc.timezone || "Asia/Kolkata",
+        elevation:   loc.elevation ?? null,
+        displayName: loc.displayName || loc.name,
+    });
     if (State.savedLocations.length > 8) State.savedLocations.pop();
     try { localStorage.setItem("wgpt-locations", JSON.stringify(State.savedLocations)); } catch {}
     renderSavedLocations();
@@ -2152,8 +2358,15 @@ function renderSavedLocations() {
             <div class="saved-card-name"><i class="fa-solid fa-location-dot" style="color:var(--accent);margin-right:0.375rem" aria-hidden="true"></i>${escapeHTML(loc.name)}</div>
             <div class="saved-card-detail">${escapeHTML(loc.admin1 || loc.displayName || "")}</div>
         `;
-        card.onclick = () => selectCity(loc.name);
-        card.onkeydown = e => { if (e.key === "Enter") selectCity(loc.name); };
+        const openSaved = () => {
+            if (Number.isFinite(loc.latitude) && Number.isFinite(loc.longitude)) {
+                loadWeatherForLocation(loc);
+            } else {
+                selectCity(loc.name);
+            }
+        };
+        card.onclick = openSaved;
+        card.onkeydown = e => { if (e.key === "Enter") openSaved(); };
         grid.appendChild(card);
     });
 }
@@ -2437,7 +2650,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     // 2. Detect backend proxy (/api/health) before initializing map & weather
     await detectBackend();
 
-    // 3. Map (uses MapTiler + OpenWeather tiles when backend is available)
+    // 3. Map (uses Live Radar + MapTiler/OpenWeather tiles when backend is available)
     initializeMap();
 
     // 4. Saved locations
@@ -2447,16 +2660,10 @@ document.addEventListener("DOMContentLoaded", async () => {
     loadIndiaDashboard().catch(e => console.warn("India dashboard:", e.message));
 
     // 6. Load default city (Lucknow — India focus)
-    searchCity("Lucknow").then(() => {
-        hideLoader();
-    }).catch(err => {
-        console.error("Initial load failed:", err);
-        showError("Unable to load weather data. Check your internet connection.");
-        hideLoader();
-    });
+    selectCity("Lucknow");
 
     // 7. Set initial map legend
-    updateLegend("temperature");
+    updateLegend("radar");
 
     console.info("[WeatherGPT] Application initialized. India's Intelligent Weather Companion.");
 });

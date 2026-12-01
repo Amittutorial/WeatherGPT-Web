@@ -11,9 +11,11 @@ const fs = require("fs");
 const path = require("path");
 const {
     handleHealth,
+    handleGeocode,
     handleWeather,
     handleAQI,
     handleAI,
+    handleRadar,
     handleWeatherTile,
     handleMapTile,
 } = require("./lib/api-handlers");
@@ -37,9 +39,11 @@ const MIME_TYPES = {
 
 const API_ROUTES = {
     "/api/health": handleHealth,
+    "/api/geocode": handleGeocode,
     "/api/weather": handleWeather,
     "/api/aqi": handleAQI,
     "/api/ai": handleAI,
+    "/api/radar": handleRadar,
     "/api/weather-tile": handleWeatherTile,
     "/api/map-tile": handleMapTile,
 };

@@ -643,12 +643,19 @@
                 <span class="section-label">INTERACTIVE MAPS</span>
                 <h2 id="mapHeading">Radar &amp; Weather Maps</h2>
             </div>
+            <div class="data-source-tag" id="mapLayerStatus">
+                <i class="fa-solid fa-satellite-dish" aria-hidden="true"></i>
+                <span>Live Radar · RainViewer</span>
+            </div>
         </div>
 
         <div class="map-wrapper glass-card">
             <!-- Map Layer Controls -->
             <div class="map-controls" role="group" aria-label="Map layer controls">
-                <button class="map-layer-btn active" data-layer="temperature" onclick="switchMapLayer('temperature')">
+                <button class="map-layer-btn active" data-layer="radar" onclick="switchMapLayer('radar')">
+                    <i class="fa-solid fa-satellite-dish" aria-hidden="true"></i> Live Radar
+                </button>
+                <button class="map-layer-btn" data-layer="temperature" onclick="switchMapLayer('temperature')">
                     <i class="fa-solid fa-temperature-half" aria-hidden="true"></i> Temperature
                 </button>
                 <button class="map-layer-btn" data-layer="precipitation" onclick="switchMapLayer('precipitation')">
@@ -663,6 +670,14 @@
                 <button class="map-layer-btn" data-layer="pressure" onclick="switchMapLayer('pressure')">
                     <i class="fa-solid fa-gauge-high" aria-hidden="true"></i> Pressure
                 </button>
+
+                <div class="radar-bar" id="radarControls">
+                    <button type="button" class="radar-play-btn" id="radarPlayBtn" onclick="toggleRadarPlayback()" aria-label="Play or pause radar animation">
+                        <i class="fa-solid fa-play" id="radarPlayIcon" aria-hidden="true"></i>
+                        <span>Play Radar</span>
+                    </button>
+                    <span class="radar-time-badge" id="radarTimestamp">Loading radar...</span>
+                </div>
             </div>
 
             <!-- Map Container -->
@@ -678,7 +693,8 @@
             <p class="map-attribution" id="mapAttribution">
                 Base map © <a href="https://www.maptiler.com/copyright/" target="_blank" rel="noopener">MapTiler</a> &amp;
                 <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.
-                Weather overlay © <a href="https://openweathermap.org/" target="_blank" rel="noopener">OpenWeather</a>.
+                Live Radar © <a href="https://www.rainviewer.com/" target="_blank" rel="noopener">RainViewer</a>.
+                Weather overlays © <a href="https://openweathermap.org/" target="_blank" rel="noopener">OpenWeather</a>.
             </p>
         </div>
     </div>
