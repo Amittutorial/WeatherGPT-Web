@@ -20,6 +20,15 @@ const API = {
     REVERSE:   "https://nominatim.openstreetmap.org/reverse",
 };
 
+const BACKEND = {
+    HEALTH:       "/api/health",
+    WEATHER:      "/api/weather",
+    AQI:          "/api/aqi",
+    AI:           "/api/ai",
+    WEATHER_TILE: "/api/weather-tile",
+    MAP_TILE:     "/api/map-tile",
+};
+
 const REQUEST_TIMEOUT_MS = 15000;
 
 
@@ -35,12 +44,21 @@ const State = {
     profession:      "Student",
     map:             null,
     mapMarker:       null,
+    baseTileLayer:   null,
+    mapCityMarkers:  [],
     mapTileLayer:    null,
     currentMapLayer: "temperature",
+    indiaCitiesData: [],
     savedLocations:  [],
     searchTimer:     null,
     isLoading:       false,
     istTimer:        null,
+    backend: {
+        available:   false,
+        openweather: false,
+        gemini:      false,
+        maptiler:    false,
+    },
 };
 
 
@@ -118,10 +136,15 @@ function toggleTemperatureUnit() {
 function refreshAllTemperatureDisplays() {
     if (!State.weather) return;
     updateCurrentWeather(State.weather, State.location);
+    updateDetailsPanel(State.weather);
     updateHourlyForecast(State.weather);
     updateDailyForecast(State.weather);
     updateWeatherStory(State.weather);
     updateHeroWeather(State.weather);
+    updateProfessionAdvice(State.weather);
+    updateFarming(State.weather);
+    if (State.indiaCitiesData.length) renderIndiaDashboard();
+    renderMapCityMarkers();
 }
 
 
@@ -270,6 +293,10 @@ function initNavbar() {
         nav.classList.toggle("scrolled", window.scrollY > 20);
     }, { passive: true });
 
+    window.addEventListener("resize", () => {
+        if (window.innerWidth > 1024) closeMobileMenu();
+    });
+
     // Active section highlighting
     const sections = document.querySelectorAll("section[id]");
     const links = document.querySelectorAll(".nav-link[data-section]");
@@ -329,6 +356,7 @@ function applyTheme(theme) {
         icon.className = theme === "light" ? "fa-solid fa-sun" : "fa-solid fa-moon";
     }
     localStorage.setItem("wgpt-theme", theme);
+    updateBaseMapLayer();
 }
 
 function toggleTheme() {
@@ -348,7 +376,7 @@ function setLoading(on) {
     const errorCard = $("errorCard");
 
     if (skeleton) skeleton.hidden = !on;
-    if (grid)     grid.hidden     = on;
+    if (grid)     grid.hidden     = on || !State.weather;
     if (errorCard && on) errorCard.hidden = true;
 }
 
@@ -508,11 +536,12 @@ function getLocation() {
                 const finalLoc = loc || { name, latitude: lat, longitude: lon, displayName: name, timezone: "Asia/Kolkata", admin1: "", country: "India" };
                 State.location = finalLoc;
                 updateLocationUI(finalLoc);
-                const weather = await loadWeather(lat, lon);
+                const [weather] = await Promise.all([
+                    loadWeather(lat, lon),
+                    loadAirQuality(lat, lon),
+                ]);
                 State.weather = weather;
-                updateHeroWeather(weather);
                 updateAllWeatherUI(weather, finalLoc);
-                await loadAirQuality(lat, lon);
                 saveRecentLocation(finalLoc);
                 updateInputValue(finalLoc);
                 document.title = `${name} Weather | WeatherGPT`;
@@ -580,13 +609,13 @@ async function searchCity(query) {
         State.location = loc;
         updateLocationUI(loc);
 
-        const weather = await loadWeather(loc.latitude, loc.longitude);
+        const [weather] = await Promise.all([
+            loadWeather(loc.latitude, loc.longitude),
+            loadAirQuality(loc.latitude, loc.longitude),
+        ]);
         State.weather = weather;
 
-        updateHeroWeather(weather);
         updateAllWeatherUI(weather, loc);
-
-        await loadAirQuality(loc.latitude, loc.longitude);
 
         saveRecentLocation(loc);
         updateInputValue(loc);
@@ -696,12 +725,70 @@ document.addEventListener("click", (e) => {
 
 
 /* =============================================================
-   WEATHER API (Open-Meteo)
+   BACKEND HEALTH DETECTION
+   ============================================================= */
+
+async function detectBackend() {
+    if (!window.location.protocol.startsWith("http")) {
+        State.backend = { available: false, openweather: false, gemini: false, maptiler: false };
+        return;
+    }
+    try {
+        const res = await fetchWithTimeout(BACKEND.HEALTH, { cache: "no-store" });
+        if (res.ok) {
+            const info = await res.json();
+            if (info?.ok && info.providers) {
+                State.backend = {
+                    available:   true,
+                    openweather: Boolean(info.providers.openweather),
+                    gemini:      Boolean(info.providers.gemini),
+                    maptiler:    Boolean(info.providers.maptiler),
+                };
+                updateBackendStatusLabels();
+                return;
+            }
+        }
+    } catch {
+        // Static-only fallback
+    }
+    State.backend = { available: false, openweather: false, gemini: false, maptiler: false };
+    updateBackendStatusLabels();
+}
+
+function updateBackendStatusLabels() {
+    const aiLabel = $("aiSourceLabel");
+    if (aiLabel) {
+        aiLabel.textContent = State.backend.available && State.backend.gemini
+            ? "Powered by Google Gemini · Live weather"
+            : "Live weather data summary (Start server for Gemini AI)";
+    }
+}
+
+
+/* =============================================================
+   WEATHER API (Backend OpenWeather + Open-Meteo, or Open-Meteo fallback)
    ============================================================= */
 
 async function loadWeather(lat, lon) {
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
         throw new Error("Invalid coordinates.");
+    }
+
+    if (State.backend.available) {
+        try {
+            const res = await fetchWithTimeout(`${BACKEND.WEATHER}?lat=${lat}&lon=${lon}`);
+            if (res.ok) {
+                const data = await res.json();
+                if (data?.current) {
+                    const sourcesText = (data.meta?.sources || ["OpenWeather", "Open-Meteo"]).join(" + ");
+                    updateSourceTag("forecastSourceTag", sourcesText);
+                    console.info("[WeatherGPT] Backend live weather loaded:", sourcesText, lat, lon);
+                    return data;
+                }
+            }
+        } catch (err) {
+            console.warn("[WeatherGPT] Backend weather fallback to Open-Meteo:", err.message);
+        }
     }
 
     const current = [
@@ -737,16 +824,43 @@ async function loadWeather(lat, lon) {
         throw new Error("Weather API returned incomplete data.");
     }
 
-    console.info("[WeatherGPT] Live weather loaded:", lat, lon);
+    data.meta = { sources: ["Open-Meteo"], fetchedAt: new Date().toISOString(), cached: false };
+    updateSourceTag("forecastSourceTag", "Open-Meteo");
+    console.info("[WeatherGPT] Open-Meteo live weather loaded:", lat, lon);
     return data;
+}
+
+function updateSourceTag(id, text) {
+    const el = $(id);
+    if (!el) return;
+    const span = el.querySelector("span");
+    if (span) span.textContent = text;
 }
 
 
 /* =============================================================
-   AIR QUALITY API (Open-Meteo)
+   AIR QUALITY API (Backend OpenWeather Air Pollution + Open-Meteo fallback)
    ============================================================= */
 
 async function loadAirQuality(lat, lon) {
+    if (State.backend.available) {
+        try {
+            const res = await fetchWithTimeout(`${BACKEND.AQI}?lat=${lat}&lon=${lon}`);
+            if (res.ok) {
+                const aqiData = await res.json();
+                if (aqiData && aqiData.aqi !== undefined) {
+                    State.aqi = aqiData;
+                    updateAQIUI(aqiData);
+                    updateSourceTag("aqiSourceTag", aqiData.source || "OpenWeather Air Pollution API");
+                    console.info("[WeatherGPT] Backend live AQI loaded:", aqiData);
+                    return;
+                }
+            }
+        } catch (err) {
+            console.warn("[WeatherGPT] Backend AQI fallback:", err.message);
+        }
+    }
+
     try {
         const url = `${API.AQI}?latitude=${lat}&longitude=${lon}`
             + `&hourly=pm10,pm2_5,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone`
@@ -759,7 +873,6 @@ async function loadAirQuality(lat, lon) {
         const hourly = data?.hourly;
         if (!hourly) throw new Error("AQI data incomplete.");
 
-        // Get current hour index
         const idx = findCurrentHourIdx(hourly.time || []);
 
         const aqiData = {
@@ -769,14 +882,15 @@ async function loadAirQuality(lat, lon) {
             so2:  safeNum(hourly.sulphur_dioxide?.[idx]),
             o3:   safeNum(hourly.ozone?.[idx]),
             co:   safeNum(hourly.carbon_monoxide?.[idx]),
+            source: "Open-Meteo Air Quality",
         };
 
-        // Calculate AQI from PM2.5 (US EPA method approximation for Indian context)
         aqiData.aqi = calculateAQI(aqiData.pm25, aqiData.pm10);
 
         State.aqi = aqiData;
         updateAQIUI(aqiData);
-        console.info("[WeatherGPT] Live AQI loaded:", aqiData);
+        updateSourceTag("aqiSourceTag", aqiData.source);
+        console.info("[WeatherGPT] Open-Meteo AQI loaded:", aqiData);
 
     } catch (e) {
         console.warn("[WeatherGPT] AQI load failed:", e.message);
@@ -857,7 +971,6 @@ function updateAllWeatherUI(data, location) {
     updateDailyForecast(data);
     updateWeatherStory(data);
     updateDecisionEngine(data);
-    updateWeatherInsights(data);
     updateOutdoorPlanner(data);
     updateProfessionAdvice(data);
     updateEmergencyAlert(data);
@@ -895,18 +1008,39 @@ function updateLocationUI(loc) {
    HERO WEATHER
    ============================================================= */
 
+function resolveSkyPreset(code, isDay, cloudCover) {
+    const v = safeNum(code);
+    const day = isDay !== 0;
+    if (v !== null && v >= 95) return "storm";
+    if (v !== null && (v === 45 || v === 48)) return "fog";
+    if (v !== null && ((v >= 51 && v <= 67) || (v >= 80 && v <= 82))) {
+        return day ? "rain-day" : "rain-night";
+    }
+    if (v === 3 || (cloudCover !== null && cloudCover >= 75)) {
+        return day ? "cloudy-day" : "cloudy-night";
+    }
+    if (v === 1 || v === 2 || (cloudCover !== null && cloudCover >= 25)) {
+        return day ? "partly-cloudy-day" : "cloudy-night";
+    }
+    return day ? "clear-day" : "clear-night";
+}
+
 function updateHeroWeather(data) {
     if (!data?.current) return;
     const c = data.current;
     const daily = data.daily || {};
 
-    const temp = safeNum(c.temperature_2m);
-    const wind = safeNum(c.wind_speed_10m);
-    let rain   = safeNum(daily.precipitation_probability_max?.[0]);
+    const temp       = safeNum(c.temperature_2m);
+    const wind       = safeNum(c.wind_speed_10m);
+    const cloudCover = safeNum(c.cloud_cover);
+    let rain         = safeNum(daily.precipitation_probability_max?.[0]);
     if (rain === null) rain = safeNum(getNextRainProb(data.hourly));
 
     const heroTemp = $("heroTemperature");
-    if (heroTemp && temp !== null) heroTemp.textContent = `${Math.round(temp)}°`;
+    if (heroTemp && temp !== null) {
+        const displayTemp = State.isCelsius ? temp : (temp * 9 / 5 + 32);
+        heroTemp.textContent = `${Math.round(displayTemp)}°`;
+    }
 
     const heroRain = $("heroRain");
     if (heroRain) heroRain.textContent = rain !== null ? `${Math.round(rain)}%` : "--%";
@@ -919,9 +1053,23 @@ function updateHeroWeather(data) {
         heroAQI.textContent = State.aqi.aqi;
     }
 
-    // Background gradient based on weather
-    const bg = $("heroBgGradient");
-    if (bg) bg.style.background = wmoBackground(c.weather_code, c.is_day);
+    // Apply sky-type clouds & atmospheric preset on hero section
+    const skyPreset = resolveSkyPreset(c.weather_code, c.is_day, cloudCover);
+    const heroSection = $("home");
+    if (heroSection) heroSection.setAttribute("data-sky", skyPreset);
+
+    const skyScene = $("heroSkyScene");
+    if (skyScene && cloudCover !== null) {
+        const dynOpacity = Math.max(0.22, Math.min(0.96, cloudCover / 100));
+        skyScene.style.setProperty("--cloud-opacity", dynOpacity.toFixed(2));
+    }
+
+    // Sky condition caption (prefers live OpenWeather sky description when available)
+    const skyDesc = data.openweather?.conditionDescription
+        ? data.openweather.conditionDescription.replace(/\b\w/g, ch => ch.toUpperCase())
+        : wmoText(c.weather_code);
+    const cloudText = cloudCover !== null ? ` · ${Math.round(cloudCover)}% Clouds` : "";
+    setText("heroSkyCaption", `${skyDesc}${cloudText}`);
 
     // Hero icon
     const iconEl = $("heroIcon");
@@ -949,10 +1097,14 @@ function updateCurrentWeather(data, location) {
     const pressure = safeNum(c.pressure_msl);
     const code    = safeNum(c.weather_code);
 
+    const owDesc = data.openweather?.conditionDescription
+        ? data.openweather.conditionDescription.replace(/\b\w/g, ch => ch.toUpperCase())
+        : wmoText(code);
+
     setText("temperature",   temp !== null   ? String(Math.round(State.isCelsius ? temp : temp * 9/5 + 32)) : "--");
     setText("tempUnit",      State.isCelsius ? "°C" : "°F");
-    setText("condition",     wmoText(code));
-    setText("conditionDetail", wmoText(code));
+    setText("condition",     owDesc);
+    setText("conditionDetail", data.meta?.sources?.length ? `Source: ${data.meta.sources.join(" + ")}` : wmoText(code));
     setText("feels",         feels !== null  ? fmtTemp(feels) : "--");
     setText("humidity",      humidity !== null ? `${Math.round(humidity)}%` : "--%");
     setText("wind",          wind !== null   ? `${Math.round(wind)} km/h` : "-- km/h");
@@ -984,7 +1136,6 @@ function updateDetailsPanel(data) {
     setText("dewPoint",   c.dew_point_2m !== undefined ? fmtTemp(c.dew_point_2m) : "--");
     setText("windDirection", windDirLabel(c.wind_direction_10m));
     setText("windGusts",  c.wind_gusts_10m !== undefined ? `${Math.round(c.wind_gusts_10m)} km/h` : "-- km/h");
-    setText("visibilityDetail", fmtVis(c.visibility));
 }
 
 function windDirLabel(deg) {
@@ -1103,6 +1254,12 @@ function updateAQIUI(aqi) {
     if (catEl)   { catEl.textContent = cat.label; catEl.style.color = cat.color; }
 
     setText("aqiHealth", getAQIHealthText(aqi.aqi));
+
+    const attr = $("aqiAttribution");
+    if (attr) {
+        const srcName = aqi.source || "Open-Meteo Air Quality API";
+        attr.innerHTML = `Data from ${escapeHTML(srcName)}. For official CPCB data visit <a href="https://app.cpcbccr.com/" target="_blank" rel="noopener noreferrer">cpcbccr.com</a>.`;
+    }
 
     // Hero AQI
     const heroAQI = $("heroAQI");
@@ -1332,20 +1489,6 @@ function getNextRainProb(hourly) {
 
 
 /* =============================================================
-   WEATHER INSIGHTS
-   ============================================================= */
-
-function updateWeatherInsights(data) {
-    // Insight AQI hero card update
-    const insightAQI = $("insightAQI");
-    if (insightAQI && State.aqi?.aqi !== null && State.aqi?.aqi !== undefined) {
-        const cat = aqiCategory(State.aqi.aqi);
-        insightAQI.textContent = `${Math.round(State.aqi.aqi)} (${cat.label})`;
-    }
-}
-
-
-/* =============================================================
    WEATHER ALERTS
    ============================================================= */
 
@@ -1396,7 +1539,7 @@ function updateEmergencyAlert(data) {
     if (code !== null && (code === 45 || code === 48)) {
         alerts.push({ icon: "fa-smog", title: "Fog Alert", msg: "Dense fog detected. Reduce driving speed. Use fog lights. Allow extra travel time.", sev: "warning" });
     } else if (vis !== null && vis < 1000) {
-        alerts.push({ icon: "fa-low-vision", title: `Poor Visibility — ${fmtVis(vis)}`, msg: "Reduced visibility. Drive carefully with headlights on.", sev: "warning" });
+        alerts.push({ icon: "fa-eye-low-vision", title: `Poor Visibility — ${fmtVis(vis)}`, msg: "Reduced visibility. Drive carefully with headlights on.", sev: "warning" });
     }
 
     // AQI alert
@@ -1408,34 +1551,30 @@ function updateEmergencyAlert(data) {
         alerts.push({ icon: "fa-wind", title: `${cat.label} Air Quality — AQI ${Math.round(aqi)}`, msg: "Unhealthy air quality. Sensitive groups should stay indoors.", sev: "warning" });
     }
 
-    // Update alerts container
+    // Update alerts container (preserve #noAlertsMsg)
     const container = $("alertsContainer");
     const noMsg     = $("noAlertsMsg");
-    if (container && noMsg) {
-        if (alerts.length === 0) {
-            noMsg.hidden = false;
-        } else {
-            noMsg.hidden = true;
-            container.innerHTML = "";
-            alerts.forEach(a => {
-                const div = document.createElement("div");
-                div.className = `alert-item severity-${a.sev}`;
-                div.setAttribute("role", "alert");
-                div.innerHTML = `
-                    <i class="fa-solid ${a.icon}" aria-hidden="true"></i>
-                    <div><strong>${escapeHTML(a.title)}</strong><p>${escapeHTML(a.msg)}</p></div>
-                `;
-                container.appendChild(div);
-            });
-        }
+    if (container) {
+        container.querySelectorAll(".alert-item").forEach(el => el.remove());
+        if (noMsg) noMsg.hidden = alerts.length > 0;
+        alerts.forEach(a => {
+            const div = document.createElement("div");
+            div.className = `alert-item severity-${a.sev}`;
+            div.setAttribute("role", "alert");
+            div.innerHTML = `
+                <i class="fa-solid ${a.icon}" aria-hidden="true"></i>
+                <div><strong>${escapeHTML(a.title)}</strong><p>${escapeHTML(a.msg)}</p></div>
+            `;
+            container.appendChild(div);
+        });
     }
 
     // Emergency card
+    const icon = $$(".emergency-icon i");
     if (alerts.length > 0) {
         const main = alerts.find(a => a.sev === "danger") || alerts[0];
         setText("emergencyTitle",   main.title);
         setText("emergencyMessage", main.msg);
-        const icon = $$(".emergency-icon i");
         if (icon) {
             icon.className = `fa-solid ${main.icon}`;
             icon.parentElement.style.background = main.sev === "danger"
@@ -1446,6 +1585,11 @@ function updateEmergencyAlert(data) {
     } else {
         setText("emergencyTitle",   "No major weather risk detected");
         setText("emergencyMessage", "Conditions are within normal parameters. Stay informed with hourly updates.");
+        if (icon) {
+            icon.className = "fa-solid fa-triangle-exclamation";
+            icon.parentElement.style.background = "rgba(66,217,155,0.1)";
+            icon.parentElement.style.color = "var(--success)";
+        }
     }
 }
 
@@ -1598,7 +1742,7 @@ function getProfessionAdvice(prof, temp, rain, wind, vis, aqi) {
                 : `Comfortable teaching conditions expected.`,
         },
         "Construction Worker": {
-            icon: "fa-hard-hat",
+            icon: "fa-helmet-safety",
             title: isHot ? "Heat safety protocol required"
                          : isRainy ? "Delay work on exposed structures"
                          : isWindy ? "High-rise work: wind safety check required"
@@ -1728,9 +1872,20 @@ async function loadIndiaDashboard() {
     }
 
     // Render
+    State.indiaCitiesData = INDIA_CITIES.map((city, idx) => ({
+        city,
+        data: results[idx].status === "fulfilled" ? results[idx].value : null,
+    }));
+    renderIndiaDashboard();
+    renderMapCityMarkers();
+}
+
+function renderIndiaDashboard() {
+    const grid = $("indiaCitiesGrid");
+    if (!grid) return;
+
     grid.innerHTML = "";
-    INDIA_CITIES.forEach((city, idx) => {
-        const result = results[idx];
+    State.indiaCitiesData.forEach(({ city, data }) => {
         const card = document.createElement("div");
         card.className = "india-city-card";
         card.setAttribute("role", "listitem");
@@ -1738,19 +1893,18 @@ async function loadIndiaDashboard() {
         card.onclick = () => selectCity(city.name);
         card.style.cursor = "pointer";
 
-        if (result.status === "fulfilled" && result.value) {
-            const w = result.value;
-            const temp = safeNum(w.current?.temperature_2m);
-            const code = safeNum(w.current?.weather_code);
-            const wind = safeNum(w.current?.wind_speed_10m);
-            const hum  = safeNum(w.current?.relative_humidity_2m);
+        if (data?.current) {
+            const temp = safeNum(data.current.temperature_2m);
+            const code = safeNum(data.current.weather_code);
+            const wind = safeNum(data.current.wind_speed_10m);
+            const hum  = safeNum(data.current.relative_humidity_2m);
 
             card.innerHTML = `
                 <div class="city-card-name">
                     <span>${escapeHTML(city.name)}</span>
-                    <i class="fa-solid ${wmoIcon(code, w.current?.is_day)}" aria-hidden="true"></i>
+                    <i class="fa-solid ${wmoIcon(code, data.current.is_day)}" aria-hidden="true"></i>
                 </div>
-                <div class="city-card-temp">${temp !== null ? Math.round(temp) + "°C" : "--"}</div>
+                <div class="city-card-temp">${temp !== null ? fmtTemp(temp) : "--"}</div>
                 <div class="city-card-condition">${wmoText(code)}</div>
                 <div class="city-card-meta">
                     <span><i class="fa-solid fa-wind" aria-hidden="true"></i> ${wind !== null ? Math.round(wind) + " km/h" : "--"}</span>
@@ -1771,7 +1925,7 @@ async function loadIndiaDashboard() {
 
 async function loadCityWeather(city) {
     const url = `${API.WEATHER}?latitude=${city.lat}&longitude=${city.lon}`
-        + `&current=temperature_2m,weather_code,wind_speed_10m,relative_humidity_2m,is_day`
+        + `&current=temperature_2m,weather_code,wind_speed_10m,relative_humidity_2m,precipitation,cloud_cover,pressure_msl,is_day`
         + `&timezone=Asia%2FKolkata`;
     const res = await fetchWithTimeout(url);
     if (!res.ok) throw new Error(`City weather error: ${res.status}`);
@@ -1782,6 +1936,14 @@ async function loadCityWeather(city) {
 /* =============================================================
    LEAFLET MAP
    ============================================================= */
+
+const OW_TILE_LAYERS = {
+    temperature:   "temp_new",
+    precipitation: "precipitation_new",
+    wind:          "wind_new",
+    clouds:        "clouds_new",
+    pressure:      "pressure_new",
+};
 
 function initializeMap() {
     const container = $("weatherMap");
@@ -1795,13 +1957,53 @@ function initializeMap() {
         attributionControl: true,
     });
 
-    // Base tile layer (OpenStreetMap)
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-        maxZoom: 18,
-    }).addTo(State.map);
+    updateBaseMapLayer();
+    applyWeatherTileOverlay(State.currentMapLayer);
 
     console.info("[WeatherGPT] Map initialized.");
+}
+
+function updateBaseMapLayer() {
+    if (!State.map || !window.L) return;
+    const theme = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+
+    if (State.baseTileLayer) {
+        State.baseTileLayer.remove();
+        State.baseTileLayer = null;
+    }
+
+    if (State.backend.available) {
+        State.baseTileLayer = L.tileLayer(`${BACKEND.MAP_TILE}?theme=${theme}&z={z}&x={x}&y={y}`, {
+            attribution: '© <a href="https://www.maptiler.com/copyright/">MapTiler</a> © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+            maxZoom: 18,
+            tileSize: 256,
+        }).addTo(State.map);
+    } else {
+        State.baseTileLayer = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+            attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+            maxZoom: 18,
+        }).addTo(State.map);
+    }
+
+    if (State.mapTileLayer) {
+        State.mapTileLayer.bringToFront();
+    }
+}
+
+function applyWeatherTileOverlay(layerName) {
+    if (!State.map || !window.L) return;
+    if (State.mapTileLayer) {
+        State.mapTileLayer.remove();
+        State.mapTileLayer = null;
+    }
+    const owLayer = OW_TILE_LAYERS[layerName];
+    if (State.backend.available && State.backend.openweather && owLayer) {
+        State.mapTileLayer = L.tileLayer(`${BACKEND.WEATHER_TILE}?layer=${owLayer}&z={z}&x={x}&y={y}`, {
+            opacity: 0.65,
+            maxZoom: 18,
+            attribution: 'Weather © <a href="https://openweathermap.org/">OpenWeather</a>',
+        }).addTo(State.map);
+    }
 }
 
 function updateMap(lat, lon, name) {
@@ -1830,19 +2032,59 @@ function switchMapLayer(layerName) {
 
     State.currentMapLayer = layerName;
 
-    // Remove existing overlay
-    if (State.mapTileLayer) {
-        State.mapTileLayer.remove();
-        State.mapTileLayer = null;
-    }
-
-    // Note: Open-Meteo does not provide raster tile overlays.
-    // For demonstration, we show the base OSM map only with a note.
-    // A real tile overlay would require OpenWeatherMap tile API (requires free API key)
-    // or a similar provider. The map layer buttons update visual state.
-
+    applyWeatherTileOverlay(layerName);
     updateLegend(layerName);
+    renderMapCityMarkers();
     console.info(`[WeatherGPT] Map layer switched to: ${layerName}`);
+}
+
+function renderMapCityMarkers() {
+    if (!State.map || !window.L) return;
+
+    // Clear previous city markers
+    State.mapCityMarkers.forEach(m => m.remove());
+    State.mapCityMarkers = [];
+
+    const layer = State.currentMapLayer;
+    State.indiaCitiesData.forEach(({ city, data }) => {
+        if (!data?.current) return;
+        const c = data.current;
+        let label = "";
+        let icon = "fa-temperature-half";
+
+        if (layer === "temperature") {
+            label = fmtTemp(c.temperature_2m);
+            icon = wmoIcon(c.weather_code, c.is_day);
+        } else if (layer === "precipitation") {
+            const p = safeNum(c.precipitation);
+            label = p !== null ? `${p.toFixed(1)}mm` : "--";
+            icon = "fa-cloud-rain";
+        } else if (layer === "wind") {
+            const w = safeNum(c.wind_speed_10m);
+            label = w !== null ? `${Math.round(w)}km/h` : "--";
+            icon = "fa-wind";
+        } else if (layer === "clouds") {
+            const cl = safeNum(c.cloud_cover);
+            label = cl !== null ? `${Math.round(cl)}%` : "--";
+            icon = "fa-cloud";
+        } else if (layer === "pressure") {
+            const pr = safeNum(c.pressure_msl);
+            label = pr !== null ? `${Math.round(pr)}hPa` : "--";
+            icon = "fa-gauge-high";
+        }
+
+        const pinIcon = L.divIcon({
+            className: "",
+            html: `<div class="map-weather-pin"><i class="fa-solid ${icon}"></i><span>${escapeHTML(city.name)} ${escapeHTML(label)}</span></div>`,
+            iconSize: [0, 0],
+            iconAnchor: [40, 12],
+        });
+
+        const marker = L.marker([city.lat, city.lon], { icon: pinIcon })
+            .on("click", () => selectCity(city.name))
+            .addTo(State.map);
+        State.mapCityMarkers.push(marker);
+    });
 }
 
 function updateLegend(layer) {
@@ -1892,13 +2134,14 @@ function renderSavedLocations() {
     const empty = $("emptySavedMsg");
     if (!grid) return;
 
+    grid.querySelectorAll(".saved-card").forEach(el => el.remove());
+
     if (!State.savedLocations.length) {
         if (empty) empty.hidden = false;
         return;
     }
     if (empty) empty.hidden = true;
 
-    grid.innerHTML = "";
     State.savedLocations.forEach(loc => {
         const card = document.createElement("div");
         card.className = "saved-card";
@@ -1949,7 +2192,7 @@ function handleAIKey(e) {
     if (e.key === "Enter") askAI();
 }
 
-function askAI(question) {
+async function askAI(question) {
     const input = $("aiQuestion");
     const q = question || (input?.value?.trim() || "");
     if (!q) return;
@@ -1965,21 +2208,58 @@ function askAI(question) {
     const thinkingRow = document.createElement("div");
     thinkingRow.className = "ai-message-row";
     thinkingRow.innerHTML = `
-        <div class="ai-message-avatar" aria-hidden="true"><i class="fa-solid fa-sparkles"></i></div>
+        <div class="ai-message-avatar" aria-hidden="true"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
         <div class="ai-thinking"><span></span><span></span><span></span></div>
     `;
     body.appendChild(thinkingRow);
     body.scrollTop = body.scrollHeight;
 
-    // Generate answer (local intelligence using live data)
+    // Call secure Gemini backend proxy when available
+    if (State.backend.available) {
+        try {
+            const res = await fetchWithTimeout(BACKEND.AI, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    question: q,
+                    weather: State.weather,
+                    location: State.location,
+                    aqi: State.aqi,
+                    unit: State.isCelsius ? "C" : "F",
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            thinkingRow.remove();
+            if (res.ok && data?.answer) {
+                appendChatMessage(body, "ai", data.answer, `Google Gemini (${data.model || "flash"})`);
+                return;
+            }
+            const errNote = data?.code === "MISSING_API_KEY"
+                ? "Gemini API key is not configured on the server. Showing live data summary instead:\n"
+                : `Gemini AI is temporarily unavailable (${data?.error || res.status}). Live data summary:\n`;
+            appendChatMessage(body, "ai", errNote + generateWeatherAnswer(q), "WeatherGPT Local Summary");
+            return;
+        } catch (err) {
+            thinkingRow.remove();
+            appendChatMessage(
+                body,
+                "ai",
+                `Unable to reach Gemini backend (${err.message}). Live data summary:\n` + generateWeatherAnswer(q),
+                "WeatherGPT Local Summary"
+            );
+            return;
+        }
+    }
+
+    // Static-only mode (no backend server running)
     setTimeout(() => {
         thinkingRow.remove();
         const answer = generateWeatherAnswer(q);
-        appendChatMessage(body, "ai", answer);
-    }, 600 + Math.random() * 400);
+        appendChatMessage(body, "ai", answer, "Live Weather Summary");
+    }, 350);
 }
 
-function appendChatMessage(body, role, text) {
+function appendChatMessage(body, role, text, sourceLabel = "WeatherGPT AI") {
     const row = document.createElement("div");
     row.className = `ai-message-row${role === "user" ? " user" : ""}`;
 
@@ -1990,10 +2270,10 @@ function appendChatMessage(body, role, text) {
         `;
     } else {
         row.innerHTML = `
-            <div class="ai-message-avatar" aria-hidden="true"><i class="fa-solid fa-sparkles"></i></div>
+            <div class="ai-message-avatar" aria-hidden="true"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
             <div class="ai-message">
-                <span>WeatherGPT AI</span>
-                <p>${escapeHTML(text)}</p>
+                <span>${escapeHTML(sourceLabel)}</span>
+                <p>${escapeHTML(text).replace(/\n/g, "<br>")}</p>
             </div>
         `;
     }
@@ -2147,38 +2427,36 @@ document.addEventListener("click", e => {
    INITIALIZE
    ============================================================= */
 
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
 
     // 1. UI init
     initializeTheme();
     initNavbar();
     startISTClock();
 
-    // 2. Map
+    // 2. Detect backend proxy (/api/health) before initializing map & weather
+    await detectBackend();
+
+    // 3. Map (uses MapTiler + OpenWeather tiles when backend is available)
     initializeMap();
 
-    // 3. Saved locations
+    // 4. Saved locations
     loadSavedLocations();
 
-    // 4. India dashboard (async, non-blocking)
+    // 5. India dashboard (async, non-blocking)
     loadIndiaDashboard().catch(e => console.warn("India dashboard:", e.message));
 
-    // 5. Load default city (Lucknow — India focus)
-    setTimeout(() => {
-        searchCity("Lucknow").then(() => {
-            hideLoader();
-        }).catch(err => {
-            console.error("Initial load failed:", err);
-            showError("Unable to load weather data. Check your internet connection.");
-            hideLoader();
-        });
-    }, 100);
+    // 6. Load default city (Lucknow — India focus)
+    searchCity("Lucknow").then(() => {
+        hideLoader();
+    }).catch(err => {
+        console.error("Initial load failed:", err);
+        showError("Unable to load weather data. Check your internet connection.");
+        hideLoader();
+    });
 
-    // 6. Set initial map legend
+    // 7. Set initial map legend
     updateLegend("temperature");
-
-    // 7. Register service worker for PWA-like caching (optional)
-    // if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 
     console.info("[WeatherGPT] Application initialized. India's Intelligent Weather Companion.");
 });

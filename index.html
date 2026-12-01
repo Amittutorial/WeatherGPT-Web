@@ -173,8 +173,20 @@
 <!-- ================================================================
      HERO SECTION
 ================================================================= -->
-<section class="hero-section" id="home" aria-labelledby="heroHeading">
+<section class="hero-section" id="home" data-sky="clear-day" aria-labelledby="heroHeading">
     <div class="hero-bg-gradient" id="heroBgGradient"></div>
+    <div class="hero-sky-scene" id="heroSkyScene" aria-hidden="true">
+        <div class="sky-stars"></div>
+        <div class="sky-celestial" id="skyCelestial"></div>
+        <div class="sky-clouds" id="skyClouds">
+            <div class="sky-cloud cloud-1"></div>
+            <div class="sky-cloud cloud-2"></div>
+            <div class="sky-cloud cloud-3"></div>
+            <div class="sky-cloud cloud-4"></div>
+        </div>
+        <div class="sky-rain"></div>
+        <div class="sky-fog"></div>
+    </div>
 
     <div class="hero-container">
         <!-- Left: Content -->
@@ -243,8 +255,11 @@
             <div class="hero-orbit orbit-two"></div>
             <div class="hero-glow"></div>
 
-            <div class="hero-weather-symbol" id="heroIcon">
-                <i class="fa-solid fa-cloud-sun-rain"></i>
+            <div class="hero-sky-emblem">
+                <div class="hero-weather-symbol" id="heroIcon">
+                    <i class="fa-solid fa-cloud-sun"></i>
+                </div>
+                <div class="hero-sky-caption" id="heroSkyCaption">Loading sky conditions...</div>
             </div>
 
             <div class="hero-floating-card card-one">
@@ -420,7 +435,7 @@
                         <div><span>Cloud Cover</span><strong id="cloudCover">--%</strong></div>
                     </div>
                     <div class="detail-item">
-                        <i class="fa-solid fa-thermometer-half" aria-hidden="true"></i>
+                        <i class="fa-solid fa-temperature-half" aria-hidden="true"></i>
                         <div><span>Dew Point</span><strong id="dewPoint">--</strong></div>
                     </div>
                     <div class="detail-item">
@@ -485,9 +500,9 @@
                 <span class="section-label">EXTENDED OUTLOOK</span>
                 <h2 id="forecastHeading">10-Day Forecast</h2>
             </div>
-            <div class="data-source-tag">
+            <div class="data-source-tag" id="forecastSourceTag">
                 <i class="fa-solid fa-database" aria-hidden="true"></i>
-                Open-Meteo
+                <span>OpenWeather + Open-Meteo</span>
             </div>
         </div>
 
@@ -509,9 +524,9 @@
                 <span class="section-label">AIR QUALITY INDEX</span>
                 <h2 id="aqiHeading">Real-Time Air Quality</h2>
             </div>
-            <div class="data-source-tag">
+            <div class="data-source-tag" id="aqiSourceTag">
                 <i class="fa-solid fa-database" aria-hidden="true"></i>
-                Open-Meteo Air Quality
+                <span>OpenWeather Air Pollution</span>
             </div>
         </div>
 
@@ -608,8 +623,8 @@
                 </div>
                 <p class="aqi-disclaimer">
                     <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-                    Data from Open-Meteo Air Quality API. For official CPCB data visit
-                    <a href="https://app.cpcbccr.com/" target="_blank" rel="noopener noreferrer">cpcbccr.com</a>.
+                    <span id="aqiAttribution">Data from OpenWeather Air Pollution API / Open-Meteo. For official CPCB data visit
+                    <a href="https://app.cpcbccr.com/" target="_blank" rel="noopener noreferrer">cpcbccr.com</a>.</span>
                 </p>
             </article>
         </div>
@@ -634,7 +649,7 @@
             <!-- Map Layer Controls -->
             <div class="map-controls" role="group" aria-label="Map layer controls">
                 <button class="map-layer-btn active" data-layer="temperature" onclick="switchMapLayer('temperature')">
-                    <i class="fa-solid fa-thermometer-half" aria-hidden="true"></i> Temperature
+                    <i class="fa-solid fa-temperature-half" aria-hidden="true"></i> Temperature
                 </button>
                 <button class="map-layer-btn" data-layer="precipitation" onclick="switchMapLayer('precipitation')">
                     <i class="fa-solid fa-cloud-rain" aria-hidden="true"></i> Precipitation
@@ -660,10 +675,10 @@
                 <div class="legend-labels" id="legendLabels"></div>
             </div>
 
-            <p class="map-attribution">
-                Map tiles © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.
-                Weather layers © <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>.
-                Not a live radar feed.
+            <p class="map-attribution" id="mapAttribution">
+                Base map © <a href="https://www.maptiler.com/copyright/" target="_blank" rel="noopener">MapTiler</a> &amp;
+                <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.
+                Weather overlay © <a href="https://openweathermap.org/" target="_blank" rel="noopener">OpenWeather</a>.
             </p>
         </div>
     </div>
@@ -805,7 +820,7 @@
                     <div class="act-bar"><div id="drivingBar" class="act-fill"></div></div>
                 </div>
                 <div class="activity-card" id="actConstruct">
-                    <i class="fa-solid fa-hard-hat" aria-hidden="true"></i>
+                    <i class="fa-solid fa-helmet-safety" aria-hidden="true"></i>
                     <span>Outdoor Work</span>
                     <strong id="outdoorScore">--%</strong>
                     <div class="act-bar"><div id="outdoorBar" class="act-fill"></div></div>
@@ -993,7 +1008,7 @@
                     <i class="fa-solid fa-car" aria-hidden="true"></i> Driver
                 </button>
                 <button class="prof-btn" data-profession="Construction Worker" onclick="selectProfession(this)">
-                    <i class="fa-solid fa-hard-hat" aria-hidden="true"></i> Construction
+                    <i class="fa-solid fa-helmet-safety" aria-hidden="true"></i> Construction
                 </button>
                 <button class="prof-btn" data-profession="Doctor" onclick="selectProfession(this)">
                     <i class="fa-solid fa-stethoscope" aria-hidden="true"></i> Doctor
@@ -1116,7 +1131,7 @@
             </article>
             <article class="why-card" role="listitem">
                 <div class="why-number" aria-hidden="true">06</div>
-                <i class="fa-solid fa-sparkles" aria-hidden="true"></i>
+                <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
                 <h3>AI Assistant</h3>
                 <p>Ask weather questions in plain language. Understands Hindi and English.</p>
             </article>
@@ -1174,7 +1189,7 @@
     title="WeatherGPT AI"
     aria-expanded="false"
 >
-    <i class="fa-solid fa-sparkles" aria-hidden="true"></i>
+    <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
     <span class="ai-pulse" aria-hidden="true"></span>
     <span class="ai-float-label">Ask AI</span>
 </button>
@@ -1197,7 +1212,7 @@
             </div>
             <div>
                 <strong>WeatherGPT AI</strong>
-                <span>Powered by live weather data</span>
+                <span id="aiSourceLabel">Powered by Google Gemini · Live weather</span>
             </div>
         </div>
         <button class="ai-close-btn" onclick="closeAIChat()" aria-label="Close AI assistant">
@@ -1209,7 +1224,7 @@
     <div class="ai-chat-body" id="aiChatBody" aria-live="polite" aria-label="Chat messages">
         <div class="ai-welcome">
             <div class="ai-message-avatar" aria-hidden="true">
-                <i class="fa-solid fa-sparkles"></i>
+                <i class="fa-solid fa-wand-magic-sparkles"></i>
             </div>
             <div class="ai-message">
                 <span>WeatherGPT AI</span>
@@ -1292,8 +1307,9 @@
             </div>
             <div>
                 <span>DATA SOURCES</span>
+                <a href="https://openweathermap.org/" target="_blank" rel="noopener noreferrer">OpenWeather</a>
                 <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a>
-                <a href="https://nominatim.openstreetmap.org/" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>
+                <a href="https://www.maptiler.com/" target="_blank" rel="noopener noreferrer">MapTiler</a>
                 <a href="https://mausam.imd.gov.in/" target="_blank" rel="noopener noreferrer">IMD (Reference)</a>
                 <a href="https://cpcb.nic.in/" target="_blank" rel="noopener noreferrer">CPCB (Reference)</a>
             </div>
